@@ -1,0 +1,21 @@
+# OS
+.DS_Store
+**/.DS_Store
+
+# Gradle
+.gradle/
+**/build/
+build/
+
+# IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Kotlin/JS
+kotlin-js-store/
+node_modules/
+
+# Logs
+*.log

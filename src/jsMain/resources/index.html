@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Set to true only in production frontend image (see docker/Dockerfile.frontend.prod). When true, client auto-logs in as seeded admin if no authToken. -->
+    <meta name="automan-prod-auto-login" content="false">
+    <!-- Optional overrides (defaults: admin@automan.com + V1 seed password "password") -->
+    <!-- <meta name="automan-prod-auto-login-email" content="admin@automan.com"> -->
+    <!-- <meta name="automan-prod-auto-login-password" content="your-password"> -->
+    <title>Automan Car Purchase Management</title>
+    <!-- Inline icon avoids 404 on /favicon.ico -->
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%234CC9FF'/%3E%3C/svg%3E">
+    <!-- Bump ?v= after frontend changes so browsers load new JS/CSS (avoid cache) -->
+    <link rel="stylesheet" href="styles.css?v=1774300197">
+    <style>
+        #root {
+            width: 100%;
+            height: 100vh;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    
+    <!-- Application Scripts -->
+    <!-- Load custom helpers, then main bundle (Kotlin stdlib is bundled in automan-car-purchase.js) -->
+    <script src="rixo-price-mapping.js?v=1774200000"></script>
+    <script src="booking-mapping.js?v=1774200800"></script>
+    <script src="booking-mapping-modal.js?v=1774201200"></script>
+    <script src="automan-car-purchase.js?v=1774300197"></script>
+</body>
+</html>

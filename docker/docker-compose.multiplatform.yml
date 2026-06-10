@@ -1,0 +1,92 @@
+# Fixed project name so manual `docker compose -f ... up/down` matches scripts
+# (`-p automan_local`) and avoids stale "No such container" state from wrong project IDs.
+name: automan_local
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: automan_mysql_multiplatform
+    restart: always
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-prootpassword"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: automan_car_purchase
+      MYSQL_USER: automan_user
+      MYSQL_PASSWORD: automan_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data_v2:/var/lib/mysql
+      - ../database:/docker-entrypoint-initdb.d
+    command: --default-authentication-plugin=mysql_native_password
+    networks:
+      - automan_network
+
+  backend:
+    image: automan20-backend:latest
+    container_name: automan_backend_multiplatform
+    restart: always
+    ports:
+      - "8083:8083"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8083/api/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/automan_car_purchase?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: automan_user
+      SPRING_DATASOURCE_PASSWORD: automan_password
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      APP_MAIL_ADMIN_EMAIL: ${APP_MAIL_ADMIN_EMAIL:-automan.dev.team@gmail.com}
+      APP_VERIFICATION_BASE_URL: ${APP_VERIFICATION_BASE_URL:-http://localhost:8083/api}
+      APP_FRONTEND_URL: ${APP_FRONTEND_URL:-http://localhost:8080}
+      APP_MAIL_VALIDATE_MX: ${APP_MAIL_VALIDATE_MX:-true}
+    networks:
+      - automan_network
+
+  frontend:
+    image: automan20-frontend:latest
+    container_name: automan_frontend_multiplatform
+    restart: always
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - automan_network
+
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin
+    container_name: automan_phpmyadmin_multiplatform
+    restart: always
+    ports:
+      - "8082:80"
+    environment:
+      PMA_HOST: mysql
+      PMA_PORT: 3306
+      PMA_USER: automan_user
+      PMA_PASSWORD: automan_password
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - automan_network
+
+volumes:
+  mysql_data_v2:
+
+networks:
+  automan_network:
+    driver: bridge
