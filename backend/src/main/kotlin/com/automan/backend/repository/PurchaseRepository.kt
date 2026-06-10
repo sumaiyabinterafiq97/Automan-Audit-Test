@@ -109,6 +109,7 @@ interface PurchaseRepository : JpaRepository<Purchase, Long> {
     
     // Method to find purchases by chassis (can return multiple since chassis is no longer unique)
     fun findByChassis(chassis: String): List<Purchase>
+    fun findByChassisIn(chassisList: Collection<String>): List<Purchase>
     
     // Booking-related methods
     fun findByBookingId(bookingId: Long): List<Purchase>
@@ -274,6 +275,15 @@ interface PurchaseRepository : JpaRepository<Purchase, Long> {
             "LOWER(TRIM(COALESCE(p.chassis, ''))) = LOWER(TRIM(:token))"
     )
     fun findByChassisToken(@Param("token") token: String): List<Purchase>
+
+    /**
+     * Bulk variant of [findByChassisToken] — fetches purchases for ALL tokens in a single query.
+     * Used by RixoHistoryService.listAllRows() to eliminate N+1 pattern.
+     */
+    @Query(
+        "SELECT p FROM Purchase p WHERE UPPER(TRIM(COALESCE(p.chassis, ''))) IN :tokens"
+    )
+    fun findByChassisTokenIn(@Param("tokens") tokens: Set<String>): List<Purchase>
 
     @Query(
         "SELECT p FROM Purchase p WHERE UPPER(TRIM(COALESCE(p.rixoConfirmed, ''))) IN ('TRUE', '1')"

@@ -92,16 +92,51 @@ class RixoHistoryService(
 
     fun listAllRows(): List<RixoHistoryRowDto> {
         val sort = Sort.by(Sort.Direction.DESC, "id")
-        return rixoHistoryRepository.findAll(sort).map { e ->
+        val allRows = rixoHistoryRepository.findAll(sort)
+
+        // ── Bulk-fetch all purchases for all chassis tokens in a single query ──
+        val allTokens: Set<String> = allRows
+            .flatMap { parseChassisTokens(it.chassis) }
+            .toSet()
+
+        // purchasesByToken: UPPER(chassis) → list of matching Purchase entities
+        val purchasesByToken: Map<String, List<com.automan.backend.model.Purchase>> =
+            if (allTokens.isEmpty()) emptyMap()
+            else purchaseRepository.findByChassisTokenIn(allTokens)
+                .groupBy { it.chassis?.trim()?.uppercase(Locale.ROOT).orEmpty() }
+
+        // ── Map rows to DTOs using the in-memory index (zero additional queries) ──
+        return allRows.map { e ->
+            val tokens = parseChassisTokens(e.chassis)
+            val matchedPurchases: List<com.automan.backend.model.Purchase> =
+                tokens.flatMap { purchasesByToken[it] ?: emptyList() }.distinctBy { it.id }
+
+            val rixoConfirmed: Boolean = tokens.isNotEmpty() &&
+                tokens.all { token ->
+                    val tokenPurchases = purchasesByToken[token]
+                    !tokenPurchases.isNullOrEmpty() &&
+                        tokenPurchases.all { p -> PurchaseWorkflowService.isRixoFlagTrue(p.rixoConfirmed) }
+                }
+
+            val rixoConfirmedDate: String? = if (!rixoConfirmed) null else {
+                matchedPurchases
+                    .filter { p -> PurchaseWorkflowService.isRixoFlagTrue(p.rixoConfirmed) }
+                    .mapNotNull { it.updatedAt }
+                    .maxOrNull()
+                    ?.toString()
+            }
+
+            val hasBookingRequested: Boolean = matchedPurchases.any { it.bookingRequested }
+
             RixoHistoryRowDto(
                 id = e.id ?: 0L,
                 buyingDate = e.buyingDate?.toString(),
                 rixoCompany = e.rixoCompany,
                 message = e.message,
                 chassis = e.chassis,
-                rixoConfirmed = computeHistoryRowRixoConfirmedStrict(e),
-                rixoConfirmedDate = computeHistoryRowRixoConfirmedAtIso(e),
-                hasBookingRequested = historyRowHasAnyMatchedPurchaseBookingRequested(e),
+                rixoConfirmed = rixoConfirmed,
+                rixoConfirmedDate = rixoConfirmedDate,
+                hasBookingRequested = hasBookingRequested,
             )
         }
     }

@@ -27,7 +27,14 @@ class ShippingHistoryService(
 
     fun listAllRows(): List<ShippingHistoryRowDto> {
         val sort = Sort.by(Sort.Direction.DESC, "id")
-        return shippingHistoryRepository.findAll(sort).map { e ->
+        val rows = shippingHistoryRepository.findAll(sort)
+        if (rows.isEmpty()) return emptyList()
+
+        // Bulk-check which chassis values have an invoice line (P2-E: eliminates N+1 existsByChassis)
+        val allChassis = rows.map { it.chassis }.toSet()
+        val invoicedChassis: Set<String> = invoiceHistoryLineRepository.findInvoicedChassis(allChassis)
+
+        return rows.map { e ->
             ShippingHistoryRowDto(
                 id = e.id ?: 0L,
                 country = e.country,
@@ -42,7 +49,7 @@ class ShippingHistoryService(
                 clientName = e.clientName,
                 amount = e.amount.setScale(2, RoundingMode.HALF_UP).toPlainString(),
                 createdAt = e.createdAt?.toString(),
-                invoiceCreated = invoiceHistoryLineRepository.existsByChassis(e.chassis),
+                invoiceCreated = e.chassis in invoicedChassis,
             )
         }
     }

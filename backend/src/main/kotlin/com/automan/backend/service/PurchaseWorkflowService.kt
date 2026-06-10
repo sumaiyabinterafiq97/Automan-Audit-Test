@@ -33,12 +33,28 @@ class PurchaseWorkflowService(
         applyIfChanged(p)
     }
 
+    /**
+     * Batch-computes workflow status for all [ids] in two queries:
+     * 1. SELECT … WHERE id IN (:ids)
+     * 2. Batch UPDATE for the subset whose status actually changed.
+     * Previously this was N×(SELECT+UPDATE).
+     */
     @Transactional
     fun recomputeByPurchaseIds(ids: Iterable<Long>) {
-        for (id in ids.toSet()) {
-            recomputeByPurchaseId(id)
+        val idSet = ids.toSet()
+        if (idSet.isEmpty()) return
+        val purchases = purchaseRepository.findAllById(idSet)
+        val now = LocalDateTime.now()
+        val toUpdate = purchases.mapNotNull { p ->
+            val next = computeStatus(p)
+            if (p.workflowStatus == next) null
+            else p.copy(workflowStatus = next, workflowStatusUpdatedAt = now, updatedAt = now)
+        }
+        if (toUpdate.isNotEmpty()) {
+            purchaseRepository.saveAll(toUpdate)
         }
     }
+
 
     private fun applyIfChanged(p: Purchase) {
         if (p.id == null) return

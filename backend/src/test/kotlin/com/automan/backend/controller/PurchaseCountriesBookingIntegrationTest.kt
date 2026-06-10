@@ -2,6 +2,7 @@ package com.automan.backend.controller
 
 import com.automan.backend.model.Purchase
 import com.automan.backend.repository.PurchaseRepository
+import org.springframework.cache.CacheManager
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -30,9 +31,13 @@ class PurchaseCountriesBookingIntegrationTest {
     @Autowired
     private lateinit var purchaseRepository: PurchaseRepository
 
+    @Autowired
+    private lateinit var cacheManager: CacheManager
+
     @BeforeEach
     fun setUp() {
         purchaseRepository.deleteAll()
+        cacheManager.cacheNames.forEach { cacheManager.getCache(it)?.clear() }
     }
 
     @Test

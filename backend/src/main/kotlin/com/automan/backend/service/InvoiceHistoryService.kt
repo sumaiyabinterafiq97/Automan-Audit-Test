@@ -38,8 +38,18 @@ class InvoiceHistoryService(
 
     fun listAllRows(): List<InvoiceHistoryRowDto> {
         val sort = Sort.by(Sort.Direction.DESC, "createdAt")
-        return invoiceHistoryRepository.findAll(sort).map { h ->
-            val lines = invoiceHistoryLineRepository.findByInvoiceHistoryIdOrderBySortOrderAsc(h.id!!)
+        val headers = invoiceHistoryRepository.findAll(sort)
+        if (headers.isEmpty()) return emptyList()
+
+        // Bulk-fetch ALL lines for ALL headers in one query (P2-D)
+        val headerIds = headers.mapNotNull { it.id }
+        val allLines: Map<Long, List<InvoiceHistoryLine>> =
+            invoiceHistoryLineRepository
+                .findByInvoiceHistoryIdInOrderBySortOrderAsc(headerIds)
+                .groupBy { it.invoiceHistoryId }
+
+        return headers.map { h ->
+            val lines = allLines[h.id!!] ?: emptyList()
             val chassisJoined = lines.joinToString(";") { it.chassis.trim() }.trim()
             val amountsJoined = lines.joinToString(";") {
                 it.lineAmount?.trim().orEmpty()
@@ -196,7 +206,7 @@ class InvoiceHistoryService(
                 else -> null
             }
         }
-        val fromPurchases = request.purchaseIds.mapNotNull { purchaseService.getPurchaseById(it)?.clientId }.distinct()
+        val fromPurchases = purchaseService.getPurchasesByIds(request.purchaseIds).mapNotNull { it.clientId }.distinct()
         return when {
             fromPurchases.size > 1 -> null
             fromPurchases.size == 1 -> fromPurchases.first()
@@ -296,7 +306,7 @@ class InvoiceHistoryService(
         invoiceNumber: String? = null,
         invoiceAmount: Double? = null,
     ): Map<String, Any?> {
-        val purchaseClientIds = purchaseIds.mapNotNull { purchaseService.getPurchaseById(it)?.clientId }
+        val purchaseClientIds = purchaseService.getPurchasesByIds(purchaseIds).mapNotNull { it.clientId }
         val preview = clientService.previewClientNameForLedger(clientName, purchaseClientIds)
         val pdf = InvoicePdfRequest(
             invoiceNumber = invoiceNumber?.trim().orEmpty(),
@@ -371,7 +381,7 @@ class InvoiceHistoryService(
         request: InvoiceConfirmAndDownloadRequest,
         pdf: InvoicePdfRequest,
     ): LedgerClientResolve {
-        val fromPurchases = request.purchaseIds.mapNotNull { purchaseService.getPurchaseById(it)?.clientId }.distinct()
+        val fromPurchases = purchaseService.getPurchasesByIds(request.purchaseIds).mapNotNull { it.clientId }.distinct()
         if (fromPurchases.size > 1) {
             Logger.warn(
                 "Invoice ${pdf.invoiceNumber.trim()}: purchases reference multiple client IDs $fromPurchases; skip ledger",

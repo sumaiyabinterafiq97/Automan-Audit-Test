@@ -3,6 +3,8 @@ package com.automan.backend.service
 import com.automan.backend.model.MasterMenu
 import com.automan.backend.repository.MasterMenuRepository
 import com.automan.backend.util.Logger
+import org.springframework.cache.annotation.CacheEvict
+import org.springframework.cache.annotation.Cacheable
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -47,6 +49,7 @@ class MasterMenuService(
         return if (fieldName.equals("bank_accounts", ignoreCase = true)) ';' else ','
     }
 
+    @Cacheable(cacheNames = ["masterMenu"], key = "#fieldName.toLowerCase()")
     fun getValues(fieldName: String): List<String> {
         val row = masterMenuRepository.findByFieldNameIgnoreCase(fieldName) ?: return emptyList()
         val raw = row.fieldValues ?: return emptyList()
@@ -57,6 +60,7 @@ class MasterMenuService(
             .distinct()
     }
 
+    @CacheEvict(cacheNames = ["masterMenu"], key = "#fieldName.toLowerCase()")
     fun addValue(fieldName: String, value: String): List<String> {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return getValues(fieldName)
@@ -69,6 +73,7 @@ class MasterMenuService(
         return saveValues(fieldName, current + trimmed)
     }
 
+    @CacheEvict(cacheNames = ["masterMenu"], key = "#fieldName.toLowerCase()")
     fun updateValue(fieldName: String, originalValue: String, newValue: String): List<String> {
         val trimmed = newValue.trim()
         if (trimmed.isEmpty()) return getValues(fieldName)
@@ -80,6 +85,7 @@ class MasterMenuService(
         return saveValues(fieldName, updated)
     }
 
+    @CacheEvict(cacheNames = ["masterMenu"], key = "#fieldName.toLowerCase()")
     fun deleteValue(fieldName: String, value: String): List<String> {
         val current = getValues(fieldName)
         val updated = current.filterNot { it.equals(value, ignoreCase = true) }

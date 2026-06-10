@@ -11,7 +11,7 @@ spring:
     # Existing RDS already has schema/data: first deploy baseline at V1 so this script is not re-run.
     # Fresh empty DB: no baseline; Flyway runs V1__init_multiplatform.sql.
     baseline-on-migrate: true
-    baseline-version: 1
+    baseline-version: 37
   jpa:
     hibernate:
       ddl-auto: validate

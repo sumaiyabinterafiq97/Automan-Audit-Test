@@ -4,6 +4,8 @@ import com.automan.backend.dto.CarBrandMappingPageResponse
 import com.automan.backend.model.CarBrandMapping
 import com.automan.backend.repository.CarBrandMappingRepository
 import com.automan.backend.util.Logger
+import org.springframework.cache.annotation.CacheEvict
+import org.springframework.cache.annotation.Cacheable
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
 import org.springframework.stereotype.Service
@@ -19,6 +21,7 @@ class CarBrandMappingService(
     private val carBrandMappingRepository: CarBrandMappingRepository
 ) {
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'brand-' + #brandName.toLowerCase()")
     fun getMappingsByBrand(brandName: String): Map<String, Any?> {
         val mappings = carBrandMappingRepository.findByCarBrand(brandName)
         if (mappings.isEmpty()) {
@@ -81,6 +84,7 @@ class CarBrandMappingService(
         )
     }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'brand-chassis-car-' + #brandName.toLowerCase() + '-' + (#chassis ?: '').toLowerCase() + '-' + (#carName ?: '').toLowerCase()")
     fun getMappingByBrandAndChassisOrCarName(brandName: String, chassis: String?, carName: String?): Map<String, Any?> {
         val mappings = when {
             !chassis.isNullOrBlank() && !carName.isNullOrBlank() ->
@@ -110,6 +114,7 @@ class CarBrandMappingService(
         return mapOf("found" to true, "data" to data)
     }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'brand-car-' + #brandName.toLowerCase() + '-' + #carName.toLowerCase()")
     fun getMappingsByBrandAndCarName(brandName: String, carName: String): Map<String, Any?> {
         val mappings = carBrandMappingRepository.findByCarBrandAndCarName(brandName, carName)
         if (mappings.isEmpty()) {
@@ -139,6 +144,7 @@ class CarBrandMappingService(
         return mapOf("found" to true, "chassisList" to chassisList, "firstRow" to firstRowData)
     }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'chassis-' + #chassis.toLowerCase()")
     fun getMappingByChassis(chassis: String): Map<String, Any?> {
         val mappings = carBrandMappingRepository.findByChassis(chassis)
         if (mappings.isEmpty()) {
@@ -230,6 +236,7 @@ class CarBrandMappingService(
         )
     }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'match-' + #chassis.toLowerCase() + '-' + (#brand ?: '').toLowerCase() + '-' + (#carName ?: '').toLowerCase() + '-' + (#fuel ?: '').toLowerCase() + '-' + (#wd ?: '').toLowerCase() + '-' + (#shift ?: '').toLowerCase() + '-' + (#cc ?: '').toLowerCase() + '-' + (#door ?: '').toLowerCase() + '-' + (#grade ?: '').toLowerCase()")
     fun findMatchingRowByChassis(
         chassis: String,
         brand: String?,
@@ -275,11 +282,13 @@ class CarBrandMappingService(
         return mapOf("found" to true, "match" to matchData, "isFallback" to (match == null))
     }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'all-distinct-chassis'")
     fun getAllDistinctChassis(): Map<String, Any> {
         val chassisList = carBrandMappingRepository.findDistinctChassisAll()
         return mapOf("success" to true, "chassisList" to chassisList)
     }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'all-distinct-car-names'")
     fun listAllDistinctCarNames(): List<String> =
         carBrandMappingRepository.findDistinctCarNamesAll()
             .flatMap { raw ->
@@ -290,6 +299,7 @@ class CarBrandMappingService(
             .distinctBy { it.lowercase() }
             .sortedBy { it.lowercase() }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'all-mappings'")
     fun getAllMappings(): Map<String, Any> {
         val mappings = carBrandMappingRepository.findAll()
         val mappingsData = mappings.map { toMap(it) }
@@ -329,6 +339,7 @@ class CarBrandMappingService(
     private fun sanitizeCarBrandMapSearchToken(raw: String): String =
         raw.trim().replace("%", "").replace("_", "").take(120)
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'all-brand-' + #brandName.toLowerCase()")
     fun getAllMappingsByBrand(brandName: String): Map<String, Any> {
         val mappings = carBrandMappingRepository.findByCarBrand(brandName)
         val mappingsData = mappings.map { toMap(it) }
@@ -336,6 +347,7 @@ class CarBrandMappingService(
     }
 
     @Transactional
+    @CacheEvict(cacheNames = ["carBrandMapping"], allEntries = true)
     fun createMapping(request: Map<String, Any?>): Map<String, Any> {
         val chassis = parseString(request["chassis"])
             ?: throw IllegalArgumentException("Chassis is required")
@@ -383,6 +395,7 @@ class CarBrandMappingService(
     }
 
     @Transactional
+    @CacheEvict(cacheNames = ["carBrandMapping"], allEntries = true)
     fun updateMapping(id: Long, request: Map<String, Any?>): Map<String, Any> {
         val existing = carBrandMappingRepository.findById(id).orElse(null)
             ?: throw NoSuchElementException("Mapping not found: $id")
@@ -431,6 +444,7 @@ class CarBrandMappingService(
         )
     }
 
+    @Cacheable(cacheNames = ["carBrandMapping"], key = "'id-' + #id")
     fun getMappingById(id: Long): Map<String, Any?>? {
         val mapping = carBrandMappingRepository.findById(id).orElse(null) ?: return null
         return mapOf(
@@ -456,6 +470,7 @@ class CarBrandMappingService(
         )
     }
 
+    @CacheEvict(cacheNames = ["carBrandMapping"], allEntries = true)
     fun deleteMapping(id: Long): Boolean {
         if (!carBrandMappingRepository.existsById(id)) return false
         carBrandMappingRepository.deleteById(id)

@@ -11,6 +11,8 @@ import com.automan.backend.repository.ShippingHistoryRepository
 import com.automan.backend.util.CarModelYearUtils
 import com.automan.backend.util.Logger
 import com.automan.backend.util.PurchaseDateParseUtils
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.cache.annotation.Cacheable
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
@@ -27,6 +29,7 @@ class PurchaseService(
     private val purchaseWorkflowService: PurchaseWorkflowService,
     private val purchaseChangeHistoryService: PurchaseChangeHistoryService,
     private val clientRepository: ClientRepository,
+    private val objectMapper: ObjectMapper,
 ) {
     /** Links [Purchase.clientId] when [clientName] matches exactly one row in clients (case-insensitive). */
     private fun resolveClientIdFromName(clientName: String?): Long? {
@@ -104,6 +107,11 @@ class PurchaseService(
     
     fun getPurchaseById(id: Long): Purchase? {
         return purchaseRepository.findById(id).orElse(null)
+    }
+
+    fun getPurchasesByIds(ids: Collection<Long>): List<Purchase> {
+        if (ids.isEmpty()) return emptyList()
+        return purchaseRepository.findAllById(ids)
     }
 
     /** All purchases sharing the same shipping booking id (car booking search). */
@@ -420,7 +428,7 @@ class PurchaseService(
                         // Convert car pictures array (or already-JSON string) to JSON string
                         val jsonString = when (carPicturesData) {
                             is String -> carPicturesData
-                            else -> com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(carPicturesData)
+                            else -> objectMapper.writeValueAsString(carPicturesData)
                         }
                         Logger.debug("📷 [Service] Saving car pictures data (len=${jsonString.length}): ${jsonString.take(200)}")
                         jsonString
@@ -536,28 +544,15 @@ class PurchaseService(
                 updatedPurchase.copy(id = id)
             }
             
-            Logger.debug("Entity ID before save: ${purchaseToSave.id}")
+
             purchaseChangeHistoryService.recordPurchasePartialEdit(
                 existingPurchase,
                 purchaseToSave,
             )
-            val savedPurchase = purchaseRepository.saveAndFlush(purchaseToSave)
-            // CRITICAL: Fetch fresh entity from database to ensure we get the actual saved value
-            // This prevents JPA from returning a cached/stale entity
-            val freshPurchase = purchaseRepository.findById(id).orElse(null)
-            val purchaseToReturn = freshPurchase ?: savedPurchase
-            
-            Logger.debug("Successfully saved purchase - ID: ${purchaseToReturn.id}, shipmentDate: ${purchaseToReturn.shipmentDate}, bookingId: ${purchaseToReturn.bookingId}")
-            
-            // Verify the saved value matches what we intended
-            if (purchaseToReturn.bookingId != updatedPurchase.bookingId) {
-                Logger.warn("WARNING: Saved bookingId (${purchaseToReturn.bookingId}) does not match intended value (${updatedPurchase.bookingId}). This indicates a potential JPA entity state issue!")
-            } else {
-                Logger.debug("Verified: Saved bookingId matches intended value")
-            }
-
+            val savedPurchase = purchaseRepository.save(purchaseToSave)
+            // Recompute workflow status; fetch the latest state after recompute
             purchaseWorkflowService.recomputeByPurchaseId(id)
-            return purchaseRepository.findById(id).orElse(purchaseToReturn)
+            return purchaseRepository.findById(id).orElse(savedPurchase)
         } else {
             Logger.error("Purchase with ID $id not found")
         }
@@ -576,30 +571,14 @@ class PurchaseService(
     
     @Transactional
     fun markPurchasesAsBookingRequested(purchaseIds: List<Long>): List<Purchase> {
-        Logger.log("Marking ${purchaseIds.size} purchases as booking_requested: $purchaseIds")
-        val updatedPurchases = mutableListOf<Purchase>()
-        
-        for (id in purchaseIds) {
-            val existingPurchase = purchaseRepository.findById(id).orElse(null)
-            if (existingPurchase != null) {
-                val updatedPurchase = existingPurchase.copy(
-                    bookingRequested = true,
-                    updatedAt = java.time.LocalDateTime.now()
-                )
-                val savedPurchase = purchaseRepository.save(updatedPurchase)
-                updatedPurchases.add(savedPurchase)
-                Logger.debug("Marked purchase $id as booking_requested")
-            } else {
-                Logger.warn("Purchase $id not found, skipping")
-            }
-        }
-        
-        Logger.debug("Successfully marked ${updatedPurchases.size} purchases as booking_requested")
-        purchaseWorkflowService.recomputeByPurchaseIds(purchaseIds)
-        return updatedPurchases.map { up ->
-            val oid = up.id ?: return@map up
-            purchaseRepository.findById(oid).orElse(up)
-        }
+        if (purchaseIds.isEmpty()) return emptyList()
+        Logger.log("Marking ${purchaseIds.size} purchases as booking_requested")
+        val now = java.time.LocalDateTime.now()
+        val purchases = purchaseRepository.findAllById(purchaseIds)
+        val updated = purchases.map { p -> p.copy(bookingRequested = true, updatedAt = now) }
+        val saved = purchaseRepository.saveAll(updated)
+        purchaseWorkflowService.recomputeByPurchaseIds(saved.mapNotNull { it.id })
+        return saved
     }
 
     /**
@@ -609,63 +588,43 @@ class PurchaseService(
     @Transactional
     fun unmarkBookingRequestedForChassis(chassisValues: List<String>): Int {
         if (chassisValues.isEmpty()) return 0
-        val affectedIds = mutableListOf<Long>()
-        var count = 0
-        for (chassis in chassisValues) {
-            val purchases = purchaseRepository.findByChassis(chassis)
-            for (p in purchases) {
-                purchaseRepository.save(p.copy(bookingRequested = false, updatedAt = java.time.LocalDateTime.now()))
-                count++
-                p.id?.let { affectedIds.add(it) }
-            }
-        }
-        if (affectedIds.isNotEmpty()) {
-            purchaseWorkflowService.recomputeByPurchaseIds(affectedIds.distinct())
-        }
-        Logger.log("Unset booking_requested for $count purchase(s) across ${chassisValues.size} chassis values")
-        return count
+        val now = java.time.LocalDateTime.now()
+        val purchases = chassisValues.flatMap { purchaseRepository.findByChassis(it) }
+        if (purchases.isEmpty()) return 0
+        val updated = purchases.map { p -> p.copy(bookingRequested = false, updatedAt = now) }
+        purchaseRepository.saveAll(updated)
+        purchaseWorkflowService.recomputeByPurchaseIds(updated.mapNotNull { it.id }.distinct())
+        Logger.log("Unset booking_requested for ${updated.size} purchase(s) across ${chassisValues.size} chassis values")
+        return updated.size
     }
 
     /** Sets [Purchase.clientId] and [Purchase.clientName] on invoice purchases (Phase 2b). */
     @Transactional
     fun linkPurchasesToClient(purchaseIds: List<Long>, clientId: Long, clientName: String) {
+        if (purchaseIds.isEmpty()) return
         val name = clientName.trim()
-        for (id in purchaseIds) {
-            val existing = purchaseRepository.findById(id).orElse(null) ?: continue
-            val updated = existing.copy(
+        val now = java.time.LocalDateTime.now()
+        val purchases = purchaseRepository.findAllById(purchaseIds)
+        val updated = purchases.map { p ->
+            p.copy(
                 clientId = clientId,
-                clientName = if (name.isNotEmpty()) name else existing.clientName,
-                updatedAt = java.time.LocalDateTime.now(),
+                clientName = if (name.isNotEmpty()) name else p.clientName,
+                updatedAt = now,
             )
-            purchaseRepository.save(updated)
         }
+        purchaseRepository.saveAll(updated)
     }
 
+    @Transactional
     fun markPurchasesAsInvoiceConfirmed(purchaseIds: List<Long>): List<Purchase> {
-        Logger.log("Marking ${purchaseIds.size} purchases as invoice_confirmed: $purchaseIds")
-        val updatedPurchases = mutableListOf<Purchase>()
-
-        for (id in purchaseIds) {
-            val existingPurchase = purchaseRepository.findById(id).orElse(null)
-            if (existingPurchase != null) {
-                val updatedPurchase = existingPurchase.copy(
-                    invoiceConfirmed = true,
-                    updatedAt = java.time.LocalDateTime.now()
-                )
-                val savedPurchase = purchaseRepository.save(updatedPurchase)
-                updatedPurchases.add(savedPurchase)
-                Logger.debug("Marked purchase $id as invoice_confirmed")
-            } else {
-                Logger.warn("Purchase $id not found, skipping invoice_confirmed update")
-            }
-        }
-
-        Logger.debug("Successfully marked ${updatedPurchases.size} purchases as invoice_confirmed")
-        purchaseWorkflowService.recomputeByPurchaseIds(purchaseIds)
-        return updatedPurchases.map { up ->
-            val oid = up.id ?: return@map up
-            purchaseRepository.findById(oid).orElse(up)
-        }
+        if (purchaseIds.isEmpty()) return emptyList()
+        Logger.log("Marking ${purchaseIds.size} purchases as invoice_confirmed")
+        val now = java.time.LocalDateTime.now()
+        val purchases = purchaseRepository.findAllById(purchaseIds)
+        val updated = purchases.map { p -> p.copy(invoiceConfirmed = true, updatedAt = now) }
+        val saved = purchaseRepository.saveAll(updated)
+        purchaseWorkflowService.recomputeByPurchaseIds(saved.mapNotNull { it.id })
+        return saved
     }
 
     /**
@@ -675,19 +634,15 @@ class PurchaseService(
     @Transactional
     fun markPurchasesAsInvoiceConfirmedByChassis(chassisValues: List<String>) {
         if (chassisValues.isEmpty()) return
-        val markedIds = mutableListOf<Long>()
-        for (chassis in chassisValues) {
-            val purchases = purchaseRepository.findByChassis(chassis)
-            for (p in purchases) {
-                if (p.invoiceConfirmed != true) {
-                    purchaseRepository.save(p.copy(invoiceConfirmed = true, updatedAt = java.time.LocalDateTime.now()))
-                    p.id?.let { markedIds.add(it) }
-                    Logger.debug("Marked purchase (chassis=$chassis) as invoice_confirmed")
-                }
-            }
-        }
-        if (markedIds.isNotEmpty()) purchaseWorkflowService.recomputeByPurchaseIds(markedIds)
-        Logger.log("Marked ${markedIds.size} purchase(s) as invoice_confirmed by chassis")
+        val now = java.time.LocalDateTime.now()
+        val toMark = chassisValues
+            .flatMap { purchaseRepository.findByChassis(it) }
+            .filter { it.invoiceConfirmed != true }
+        if (toMark.isEmpty()) return
+        val updated = toMark.map { p -> p.copy(invoiceConfirmed = true, updatedAt = now) }
+        purchaseRepository.saveAll(updated)
+        purchaseWorkflowService.recomputeByPurchaseIds(updated.mapNotNull { it.id })
+        Logger.log("Marked ${updated.size} purchase(s) as invoice_confirmed by chassis")
     }
 
     /**
@@ -698,54 +653,30 @@ class PurchaseService(
     @Transactional
     fun unmarkInvoiceConfirmedForChassis(chassisValues: List<String>): Int {
         if (chassisValues.isEmpty()) return 0
-        val affectedIds = mutableListOf<Long>()
-        var updatedRows = 0
-        for (raw in chassisValues) {
-            val chassis = raw.trim()
-            if (chassis.isEmpty()) continue
-            val purchases = purchaseRepository.findByChassis(chassis)
-            for (p in purchases) {
-                if (p.invoiceConfirmed != true) continue
-                val saved = purchaseRepository.save(
-                    p.copy(invoiceConfirmed = false, updatedAt = java.time.LocalDateTime.now()),
-                )
-                updatedRows++
-                saved.id?.let { affectedIds.add(it) }
-            }
-        }
-        if (affectedIds.isNotEmpty()) {
-            purchaseWorkflowService.recomputeByPurchaseIds(affectedIds.distinct())
-        }
-        Logger.log("Cleared invoice_confirmed on $updatedRows purchase row(s) for ${chassisValues.size} chassis token(s)")
-        return updatedRows
+        val now = java.time.LocalDateTime.now()
+        val toUpdate = chassisValues
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .flatMap { purchaseRepository.findByChassis(it) }
+            .filter { it.invoiceConfirmed == true }
+        if (toUpdate.isEmpty()) return 0
+        val updated = toUpdate.map { p -> p.copy(invoiceConfirmed = false, updatedAt = now) }
+        purchaseRepository.saveAll(updated)
+        purchaseWorkflowService.recomputeByPurchaseIds(updated.mapNotNull { it.id }.distinct())
+        Logger.log("Cleared invoice_confirmed on ${updated.size} purchase row(s) for ${chassisValues.size} chassis token(s)")
+        return updated.size
     }
 
     @Transactional
     fun markPurchasesAsRixoRequestedTrue(purchaseIds: List<Long>): List<Purchase> {
-        Logger.log("Marking ${purchaseIds.size} purchases as rixo_requested=TRUE: $purchaseIds")
-        val updatedPurchases = mutableListOf<Purchase>()
-
-        for (id in purchaseIds) {
-            val existingPurchase = purchaseRepository.findById(id).orElse(null)
-            if (existingPurchase != null) {
-                val updatedPurchase = existingPurchase.copy(
-                    rixoRequested = "TRUE",
-                    updatedAt = java.time.LocalDateTime.now()
-                )
-                val savedPurchase = purchaseRepository.save(updatedPurchase)
-                updatedPurchases.add(savedPurchase)
-                Logger.debug("Marked purchase $id as rixo_requested=TRUE")
-            } else {
-                Logger.warn("Purchase $id not found, skipping rixo_requested update")
-            }
-        }
-
-        Logger.debug("Successfully marked ${updatedPurchases.size} purchases as rixo_requested=TRUE")
-        purchaseWorkflowService.recomputeByPurchaseIds(purchaseIds)
-        return updatedPurchases.map { up ->
-            val oid = up.id ?: return@map up
-            purchaseRepository.findById(oid).orElse(up)
-        }
+        if (purchaseIds.isEmpty()) return emptyList()
+        Logger.log("Marking ${purchaseIds.size} purchases as rixo_requested=TRUE")
+        val now = java.time.LocalDateTime.now()
+        val purchases = purchaseRepository.findAllById(purchaseIds)
+        val updated = purchases.map { p -> p.copy(rixoRequested = "TRUE", updatedAt = now) }
+        val saved = purchaseRepository.saveAll(updated)
+        purchaseWorkflowService.recomputeByPurchaseIds(saved.mapNotNull { it.id })
+        return saved
     }
     
     fun searchPurchases(searchTerm: String): List<Purchase> {
@@ -947,62 +878,78 @@ class PurchaseService(
                 var duplicateCount = 0
                 var errorCount = 0
                 var criticalError: Exception? = null
-                
+
+                // 1. Bulk pre-fetch all matching purchases and all clients to avoid N+1 queries
+                val parsedChassisList = purchases.map { it.chassis }.filter { it.isNotBlank() }
+                val existingPurchases = if (parsedChassisList.isEmpty()) emptyList() else purchaseRepository.findByChassisIn(parsedChassisList)
+                val existingByChassis = existingPurchases.groupBy { it.chassis }
+
+                val allClients = clientRepository.findAll()
+                val clientsByName = allClients.groupBy { it.clientName?.trim()?.lowercase() }
+
+                val resolveClientId: (String?) -> Long? = { clientName ->
+                    val name = clientName?.trim()?.lowercase().orEmpty()
+                    if (name.isEmpty()) null
+                    else {
+                        val matches = clientsByName[name]
+                        if (matches?.size == 1) matches.first().id else null
+                    }
+                }
+
+                val toSave = mutableListOf<Purchase>()
                 for (purchase in purchases) {
-                    try {
-                        // Upsert behavior:
-                        // If this chassis already exists, update only the key fields that are often missing in imports:
-                        // - date (from "Purchase Date")
-                        // - auctionHouse (from "Supplier Name" / "AUCTION HOUSE")
-                        // - country (from "Target Country")
-                        // This prevents "re-import" from leaving those columns blank.
-                        val existing = purchaseRepository.findByChassis(purchase.chassis).firstOrNull()
-                        val resolvedClientId = purchase.clientId ?: resolveClientIdFromName(purchase.clientName)
-                        val purchaseToPersist = purchase.copy(clientId = resolvedClientId)
-                        val savedPurchase = if (existing != null) {
-                            val updated = existing.copy(
-                                date = if (!purchase.date.isNullOrBlank()) purchase.date else existing.date,
-                                auctionHouse = if (!purchase.auctionHouse.isNullOrBlank()) purchase.auctionHouse else existing.auctionHouse,
-                                country = if (!purchase.country.isNullOrBlank()) purchase.country else existing.country,
-                                clientName = if (!purchase.clientName.isNullOrBlank()) purchase.clientName else existing.clientName,
-                                clientId = if (!purchase.clientName.isNullOrBlank()) {
-                                    resolveClientIdFromName(purchase.clientName) ?: existing.clientId
-                                } else {
-                                    existing.clientId
-                                },
-                            )
-                            purchaseRepository.save(updated)
-                        } else {
-                            purchaseRepository.save(purchaseToPersist)
-                        }
-                        savedPurchases.add(savedPurchase)
-                        Logger.debug("✅ Saved: ${purchase.carName} (Chassis: ${purchase.chassis})")
-                    } catch (e: Exception) {
-                        // Check if it's a unique constraint violation (duplicate) - this is expected and non-critical
-                        if (e.message?.contains("Duplicate entry") == true || 
-                            e.message?.contains("uk_chassis") == true ||
-                            e.message?.contains("UNIQUE constraint failed") == true) {
-                            val duplicateMessage = "⚠️ Duplicate found: Chassis ${purchase.chassis} (${purchase.carName})"
-                            Logger.warn(duplicateMessage)
-                            duplicateDetails.add(duplicateMessage)
-                            duplicateCount++
-                        } else {
-                            // For non-duplicate errors, log but continue (partial import is acceptable)
-                            // If we want to rollback on critical errors, we would throw here
-                            val errorMessage = "❌ Error saving purchase ${purchase.carName} (Chassis: ${purchase.chassis}): ${e.message}"
-                            Logger.error(errorMessage)
-                            errorDetails.add(errorMessage)
-                            errorCount++
-                            // Store first critical error for potential reporting
-                            if (criticalError == null) {
-                                criticalError = e
+                    val existing = existingByChassis[purchase.chassis]?.firstOrNull()
+                    val resolvedClientId = purchase.clientId ?: resolveClientId(purchase.clientName)
+                    val purchaseToPersist = purchase.copy(clientId = resolvedClientId)
+                    if (existing != null) {
+                        val updated = existing.copy(
+                            date = if (!purchase.date.isNullOrBlank()) purchase.date else existing.date,
+                            auctionHouse = if (!purchase.auctionHouse.isNullOrBlank()) purchase.auctionHouse else existing.auctionHouse,
+                            country = if (!purchase.country.isNullOrBlank()) purchase.country else existing.country,
+                            clientName = if (!purchase.clientName.isNullOrBlank()) purchase.clientName else existing.clientName,
+                            clientId = if (!purchase.clientName.isNullOrBlank()) {
+                                resolveClientId(purchase.clientName) ?: existing.clientId
+                            } else {
+                                existing.clientId
+                            },
+                        )
+                        toSave.add(updated)
+                    } else {
+                        toSave.add(purchaseToPersist)
+                    }
+                }
+
+                // 2. Perform bulk save with fallback to one-by-one save on exception
+                val savedResults = try {
+                    purchaseRepository.saveAll(toSave)
+                } catch (e: Exception) {
+                    Logger.error("Batch save failed: ${e.message}. Falling back to one-by-one save.")
+                    val saved = mutableListOf<Purchase>()
+                    for (purchase in toSave) {
+                        try {
+                            saved.add(purchaseRepository.save(purchase))
+                        } catch (inner: Exception) {
+                            if (inner.message?.contains("Duplicate entry") == true || 
+                                inner.message?.contains("uk_chassis") == true ||
+                                inner.message?.contains("UNIQUE constraint failed") == true) {
+                                duplicateCount++
+                                val duplicateMessage = "⚠️ Duplicate found: Chassis ${purchase.chassis} (${purchase.carName})"
+                                Logger.warn(duplicateMessage)
+                                duplicateDetails.add(duplicateMessage)
+                            } else {
+                                errorCount++
+                                val errorMessage = "❌ Error saving purchase ${purchase.carName} (Chassis: ${purchase.chassis}): ${inner.message}"
+                                Logger.error(errorMessage)
+                                errorDetails.add(errorMessage)
+                                if (criticalError == null) {
+                                    criticalError = inner
+                                }
                             }
                         }
                     }
+                    saved
                 }
-                
-                // If all purchases failed with critical errors (not duplicates), consider throwing to rollback
-                // For now, we allow partial success which is typically desired for CSV imports
+                savedPurchases.addAll(savedResults)
                 
                 Logger.log("✅ Successfully saved ${savedPurchases.size} purchases to database")
                 purchaseWorkflowService.recomputeByPurchaseIds(savedPurchases.mapNotNull { it.id })
@@ -1555,18 +1502,21 @@ class PurchaseService(
     }
     
     /** Used by Car Booking country dropdown: at least one chassis Rixo-confirmed and booking not requested yet. */
+    @Cacheable("distinctCountries")
     fun getUniqueCountries(): List<String> {
         return purchaseRepository.findDistinctCountriesWithPendingBooking()
     }
-    
+
+    @Cacheable("distinctStockLocations")
     fun getUniqueStockLocations(): List<String> {
         return purchaseRepository.findDistinctStockLocations()
     }
-    
+
+    @Cacheable(cacheNames = ["distinctStockLocations"], key = "#country")
     fun getStockLocationsByCountry(country: String): List<String> {
         return purchaseRepository.findDistinctStockLocationsByCountry(country)
     }
-    
+
     /**
      * Distinct POL values for purchases eligible for booking (Rixo confirmed, booking not requested) in [country],
      * in **first-seen order** (table order is by chassis), so the first entry matches the first qualifying row — not alphabetical.
@@ -1584,18 +1534,21 @@ class PurchaseService(
         return out
     }
     
+    @Cacheable("distinctRixoCompanies")
     fun getUniqueRixoCompanies(): List<String> {
         return purchaseRepository.findDistinctRixoCompanies()
     }
-    
+
+    @Cacheable("distinctRepairCompanies")
     fun getUniqueRepairCompanies(): List<String> {
         return purchaseRepository.findDistinctRepairCompanies()
     }
-    
+
+    @Cacheable("distinctVenueIds")
     fun getUniqueVenueIds(): List<String> {
         return purchaseRepository.findDistinctVenueIds()
     }
-    
+
     @Transactional(readOnly = true)
     fun getFilteredChassis(country: String, polPort: String): List<String> {
         val desiredPol = polPort.trim()

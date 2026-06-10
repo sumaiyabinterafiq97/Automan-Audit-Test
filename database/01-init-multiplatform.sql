@@ -37,7 +37,7 @@ CREATE TABLE pending_signups (
 
 -- Clients table: Client accounts management
 CREATE TABLE `clients` (
-  `id` bigint NOT NULL,
+  `id` bigint NOT NULL AUTO_INCREMENT,
   `client_number` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `client_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `current_balance` double DEFAULT NULL,
@@ -46,7 +46,9 @@ CREATE TABLE `clients` (
   `currency` varchar(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT 'JPY',
   `status` enum('ACTIVE','SUSPENDED','CLOSED') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT 'ACTIVE',
   `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
-  `updated_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  `updated_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_client_number` (`client_number`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Client map: reference data per client name (logistics / billing fields)
@@ -89,10 +91,11 @@ CREATE TABLE events (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     client_id BIGINT NOT NULL,
     event_date DATE NOT NULL,
-    event_type ENUM('PAYMENT_RECEIVED', 'SHIPMENT', 'ADJUSTMENT', 'OTHER') NOT NULL,
+    event_type ENUM('PAYMENT_RECEIVED', 'SHIPMENT', 'ADJUSTMENT', 'OTHER', 'INVOICE_ISSUED', 'INVOICE_REVERSAL', 'OPENING_BALANCE') NOT NULL,
     event_description VARCHAR(500),
     quantity INT,
     bill_number VARCHAR(100),
+    invoice_number VARCHAR(64) NULL,
     transaction_price DECIMAL(15,2),
     payment_received DECIMAL(15,2),
     running_balance DECIMAL(15,2) NOT NULL,
@@ -101,8 +104,10 @@ CREATE TABLE events (
     INDEX idx_event_client_id (client_id),
     INDEX idx_event_date (event_date),
     INDEX idx_event_type (event_type),
-    INDEX idx_event_balance (running_balance)
+    INDEX idx_event_balance (running_balance),
+    INDEX idx_events_client_invoice (client_id, invoice_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 -- Purchases table: Main car purchase records
 CREATE TABLE purchases (
